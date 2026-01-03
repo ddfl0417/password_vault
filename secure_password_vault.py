@@ -94,6 +94,21 @@ class PasswordVault:
         self.clear_screen()
         tk.Label(self.root, text="Saved Credentials", font=("Arial", 14, "bold")).pack(pady=10)
 
+        # Search Frame
+        search_frame = tk.Frame(self.root)
+        search_frame.pack(fill="x", padx=20, pady=10)
+        
+        tk.Label(search_frame, text="Search:", font=("Arial", 10, "bold")).pack(side="left", padx=5)
+        self.search_var = tk.StringVar()
+        # Trigger refresh_list every time the text changes
+        self.search_var.trace_add("write", lambda *args: self.refresh_list(self.search_var.get()))
+        
+        self.search_entry = tk.Entry(search_frame, textvariable=self.search_var, font=("Arial", 10))
+        self.search_entry.pack(side="left", fill="x", expand=True, padx=5)
+        
+        # Add a clear button for convenience
+        tk.Button(search_frame, text="Clear", command=lambda: self.search_var.set(""), width=6).pack(side="left")
+
         # Treeview setup
         self.tree = ttk.Treeview(self.root, columns=("ID", "Username", "Website/Notes"), show='headings')
 
@@ -108,7 +123,7 @@ class PasswordVault:
         self.tree.column("ID", width=40, anchor="center")
         self.tree.column("Website/Notes", width=300)
         self.tree.pack(fill="both", expand=True, padx=20)
-        self.tree.bind("<Double-1>", self.view_details)
+        self.tree.bind("<Double-1>", self.edit_entry_window)
         self.tree.bind("<Button-1>", self.handle_click) # Deselect when clicking empty space
         self.root.bind("<Escape>", self.deselect_item)  # Deselect when pressing Escape
 
@@ -116,8 +131,8 @@ class PasswordVault:
         btn_frame.pack(pady=20)
         
         tk.Button(btn_frame, text="Add New", command=self.add_entry_window, width=12).grid(row=0, column=0, padx=5)
-        tk.Button(btn_frame, text="View Details", command=self.view_details, width=12).grid(row=0, column=1, padx=5)
-        tk.Button(btn_frame, text="Edit Entry", command=self.edit_entry_window, width=12).grid(row=0, column=2, padx=5)
+        # tk.Button(btn_frame, text="View Details", command=self.view_details, width=12).grid(row=0, column=1, padx=5)
+        tk.Button(btn_frame, text="Edit Entry", command=self.edit_entry_window, width=12).grid(row=0, column=1, padx=5)
         tk.Button(btn_frame, text="Delete", command=self.delete_entry, width=12).grid(row=0, column=3, padx=5)
 
         self.refresh_list()
@@ -166,8 +181,8 @@ class PasswordVault:
         add_win.title("Add New Credential")
         add_win.geometry("400x500")
 
-        # Required Fields
-        tk.Label(add_win, text="Username (Required):", font=("Arial", 10, "bold")).pack(pady=(10,0))
+        # Fields
+        tk.Label(add_win, text="Username:", font=("Arial", 10, "bold")).pack(pady=(10,0))
         ent_user = tk.Entry(add_win, width=40)
         ent_user.pack(pady=5)
 
@@ -197,53 +212,67 @@ class PasswordVault:
 
         tk.Button(add_win, text="Save to Vault", command=save, bg="#4CAF50", fg="white", font=("Arial", 10, "bold"), width=20).pack(pady=20)
 
-    def refresh_list(self):
+    def refresh_list(self, query=""):
         for i in self.tree.get_children(): self.tree.delete(i)
-        self.cursor.execute("SELECT id, username, info FROM credentials")
+
+        if query:
+            # SQL search using LIKE (case-insensitive in SQLite by default for ASCII)
+            sql = "SELECT id, username, info FROM credentials WHERE username LIKE ? OR info LIKE ?"
+            params = (f'%{query}%', f'%{query}%')
+            self.cursor.execute(sql, params)
+        else:
+            self.cursor.execute("SELECT id, username, info FROM credentials")
+        
         for row in self.cursor.fetchall():
             # Truncate website display in the list if it's multi-line
-            display_info = row[2].split('\n')[0][:30] + "..." if '\n' in row[2] or len(row[2]) > 30 else row[2]
+            display_info = row[2].split('\n')[0][:50] + "..." if '\n' in row[2] or len(row[2]) > 50 else row[2]
             self.tree.insert("", "end", values=(row[0], row[1], display_info))
 
-    def view_details(self, event=None):
+    # def view_details(self, event=None):
+    #     # If triggered by a double-click, check if it was on a row
+    #     if event:
+    #         region = self.tree.identify_region(event.x, event.y)
+    #         if region != "cell":
+    #             return # Ignore clicks on headings or empty space
+
+    #     sel = self.tree.selection()
+    #     if not sel: return
+    #     item_id = self.tree.item(sel)['values'][0]
+    #     self.cursor.execute("SELECT username, password, info FROM credentials WHERE id=?", (item_id,))
+    #     user, enc_p, web = self.cursor.fetchone()
+    #     dec_p = self.master_key.decrypt(enc_p.encode()).decode()
+        
+    #     detail_win = tk.Toplevel(self.root)
+    #     detail_win.title("Credential Details")
+    #     detail_win.geometry("400x350")
+
+    #     tk.Label(detail_win, text=f"Username:").pack(pady=5)
+    #     u_ent = tk.Entry(detail_win, width=40, justify='center')
+    #     u_ent.insert(0, user)
+    #     u_ent.config(state='readonly', readonlybackground="white")
+    #     u_ent.pack(pady=5)
+        
+    #     tk.Label(detail_win, text="Password:").pack(pady=2)
+    #     p_ent = tk.Entry(detail_win, width=40, justify='center')
+    #     p_ent.insert(0, dec_p)
+    #     p_ent.config(state='readonly', readonlybackground="white")
+    #     p_ent.pack(pady=5)
+        
+    #     tk.Label(detail_win, text="(You can copy the username and password from above)", font=("Arial", 8, "italic")).pack()
+
+    #     tk.Label(detail_win, text="Website / Notes:", font=("Arial", 10, "bold")).pack(pady=5)
+    #     t = tk.Text(detail_win, height=5, width=40)
+    #     t.insert("1.0", web)
+    #     t.config(state="disabled")
+    #     t.pack(pady=5)
+
+    def edit_entry_window(self, event=None):
         # If triggered by a double-click, check if it was on a row
         if event:
             region = self.tree.identify_region(event.x, event.y)
             if region != "cell":
                 return # Ignore clicks on headings or empty space
 
-        sel = self.tree.selection()
-        if not sel: return
-        item_id = self.tree.item(sel)['values'][0]
-        self.cursor.execute("SELECT username, password, info FROM credentials WHERE id=?", (item_id,))
-        user, enc_p, web = self.cursor.fetchone()
-        dec_p = self.master_key.decrypt(enc_p.encode()).decode()
-        
-        detail_win = tk.Toplevel(self.root)
-        detail_win.title("Credential Details")
-        detail_win.geometry("400x350")
-
-        tk.Label(detail_win, text=f"Username:").pack(pady=5)
-        u_ent = tk.Entry(detail_win, width=40, justify='center')
-        u_ent.insert(0, user)
-        u_ent.config(state='readonly', readonlybackground="white")
-        u_ent.pack(pady=5)
-        
-        tk.Label(detail_win, text="Password:").pack(pady=2)
-        p_ent = tk.Entry(detail_win, width=40, justify='center')
-        p_ent.insert(0, dec_p)
-        p_ent.config(state='readonly', readonlybackground="white")
-        p_ent.pack(pady=5)
-        
-        tk.Label(detail_win, text="(You can copy the username and password from above)", font=("Arial", 8, "italic")).pack()
-
-        tk.Label(detail_win, text="Website / Notes:", font=("Arial", 10, "bold")).pack(pady=5)
-        t = tk.Text(detail_win, height=5, width=40)
-        t.insert("1.0", web)
-        t.config(state="disabled")
-        t.pack(pady=5)
-
-    def edit_entry_window(self):
         sel = self.tree.selection()
         if not sel:
             messagebox.showwarning("Selection Required", "Please select an entry to edit.")
@@ -260,7 +289,7 @@ class PasswordVault:
         edit_win.title(f"Edit Entry #{item_id}")
         edit_win.geometry("400x500")
 
-        tk.Label(edit_win, text="Username (Required):", font=("Arial", 10, "bold")).pack(pady=(10,0))
+        tk.Label(edit_win, text="Username:", font=("Arial", 10, "bold")).pack(pady=(10,0))
         ent_user = tk.Entry(edit_win, width=40)
         ent_user.insert(0, current_user) # Pre-fill
         ent_user.pack(pady=5)
@@ -275,25 +304,25 @@ class PasswordVault:
                   bg="#2196F3", fg="white").pack(pady=5)
 
         tk.Label(edit_win, text="Website / Notes (Optional):").pack(pady=(10,0))
-        txt_web = tk.Text(edit_win, width=40, height=8)
-        txt_web.insert("1.0", current_info) # Pre-fill
-        txt_web.pack(pady=5)
+        txt_info = tk.Text(edit_win, width=40, height=8)
+        txt_info.insert("1.0", current_info) # Pre-fill
+        txt_info.pack(pady=5)
 
         def update_save():
-            u, p = ent_user.get().strip(), ent_pass.get().strip()
-            w = txt_web.get("1.0", tk.END).strip()
+            uname, pswd = ent_user.get().strip(), ent_pass.get().strip()
+            info = txt_info.get("1.0", tk.END).strip()
 
-            if u and p:
-                enc_p_new = self.master_key.encrypt(p.encode()).decode()
+            if pswd:
+                enc_p_new = self.master_key.encrypt(pswd.encode()).decode()
                 self.cursor.execute("""UPDATE credentials 
-                                       SET info = ?, username = ?, password = ? 
-                                       WHERE id = ?""", (w, u, enc_p_new, item_id))
+                                       SET username = ?, password = ?, info = ? 
+                                       WHERE id = ?""", (uname, enc_p_new, info, item_id))
                 self.conn.commit()
                 self.refresh_list()
                 edit_win.destroy()
                 messagebox.showinfo("Success", "Entry updated successfully!")
             else:
-                messagebox.showwarning("Validation Error", "Username and Password are required!")
+                messagebox.showwarning("Validation Error", "Password is required!")
 
         tk.Button(edit_win, text="Save Changes", command=update_save, 
                   bg="#4CAF50", fg="white", font=("Arial", 10, "bold"), width=20).pack(pady=20)
