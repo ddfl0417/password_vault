@@ -1,0 +1,316 @@
+import secrets
+import string
+import tkinter as tk
+from tkinter import messagebox, ttk
+import sqlite3
+import hashlib
+import base64
+from cryptography.fernet import Fernet
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+
+class PasswordVault:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("SecurePass Vault")
+        self.root.geometry("700x550")
+        
+        self.db_setup()
+        self.master_key = None
+        self.login_screen()
+
+    def db_setup(self):
+        self.conn = sqlite3.connect("vault.db")
+        self.cursor = self.conn.cursor()
+        self.cursor.execute('CREATE TABLE IF NOT EXISTS master (password TEXT)')
+        self.cursor.execute('''CREATE TABLE IF NOT EXISTS credentials 
+                               (id INTEGER PRIMARY KEY, username TEXT, password TEXT, info TEXT)''')
+        self.conn.commit()
+
+    def derive_key(self, password):
+        password_bytes = password.encode()
+        salt = b'\x14\xeb\x9d\x02\x15\x87\x01\x11' 
+        kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=100000)
+        key = base64.urlsafe_b64encode(kdf.derive(password_bytes))
+        return Fernet(key)
+
+    def generate_secure_password(self, length=16):
+        alphabet = string.ascii_letters + string.digits + string.punctuation
+        return ''.join(secrets.choice(alphabet) for _ in range(length))
+
+    # --- Login Screen with Toggle ---
+    def login_screen(self):
+        self.clear_screen()
+        self.cursor.execute("SELECT * FROM master")
+        existing_user = self.cursor.fetchone()
+        
+        tk.Label(self.root, text="Secure Vault Login", font=("Arial", 16, "bold")).pack(pady=20)
+        
+        entry_frame = tk.Frame(self.root)
+        entry_frame.pack(pady=10)
+
+        self.master_entry = tk.Entry(entry_frame, show="*", width=25, font=("Arial", 12))
+        self.master_entry.pack(side="left", padx=5)
+        self.master_entry.focus_set()
+        self.master_entry.bind("<Return>", self.handle_auth)
+
+        self.visibility_btn = tk.Button(entry_frame, text="Show", width=6, command=self.toggle_master_visibility)
+        self.visibility_btn.pack(side="left")
+        
+        btn_text = "Setup Vault" if not existing_user else "Unlock Vault"
+        tk.Button(self.root, text=btn_text, command=self.handle_auth, bg="#4CAF50", fg="white", width=20).pack(pady=20)
+
+    def toggle_master_visibility(self):
+        if self.master_entry.cget("show") == "*":
+            self.master_entry.config(show="")
+            self.visibility_btn.config(text="Hide")
+        else:
+            self.master_entry.config(show="*")
+            self.visibility_btn.config(text="Show")
+
+    def handle_auth(self, event=None):
+        entered_pass = self.master_entry.get()
+        if not entered_pass: return
+        
+        hashed_pass = hashlib.sha256(entered_pass.encode()).hexdigest()
+        self.cursor.execute("SELECT * FROM master")
+        row = self.cursor.fetchone()
+
+        if not row:
+            self.cursor.execute("INSERT INTO master (password) VALUES (?)", (hashed_pass,))
+            self.conn.commit()
+            self.auth_success(entered_pass)
+        elif row[0] == hashed_pass:
+            self.auth_success(entered_pass)
+        else:
+            messagebox.showerror("Error", "Incorrect master password!")
+
+    def auth_success(self, password):
+        self.master_key = self.derive_key(password)
+        self.main_vault_screen()
+
+    # --- Main Vault View ---
+    def main_vault_screen(self):
+        self.clear_screen()
+        tk.Label(self.root, text="Saved Credentials", font=("Arial", 14, "bold")).pack(pady=10)
+
+        # Treeview setup
+        self.tree = ttk.Treeview(self.root, columns=("ID", "Username", "Website/Notes"), show='headings')
+
+        # Store the base names in a dictionary for easy resetting
+        self.columns = {"ID": "ID", "Username": "Username", "Website/Notes": "Website / Notes"}
+        for col, text in self.columns.items():
+            self.tree.heading(col, text=text, command=lambda c=col: self.sort_column(c, False))
+
+        self.tree.heading("ID", text="ID", command=lambda: self.sort_column("ID", False))
+        self.tree.heading("Username", text="Username", command=lambda: self.sort_column("Username", False))
+        self.tree.heading("Website/Notes", text="Website / Notes", command=lambda: self.sort_column("Website/Notes", False))
+        self.tree.column("ID", width=40, anchor="center")
+        self.tree.column("Website/Notes", width=300)
+        self.tree.pack(fill="both", expand=True, padx=20)
+        self.tree.bind("<Double-1>", self.view_details)
+        self.tree.bind("<Button-1>", self.handle_click) # Deselect when clicking empty space
+        self.root.bind("<Escape>", self.deselect_item)  # Deselect when pressing Escape
+
+        btn_frame = tk.Frame(self.root)
+        btn_frame.pack(pady=20)
+        
+        tk.Button(btn_frame, text="Add New", command=self.add_entry_window, width=12).grid(row=0, column=0, padx=5)
+        tk.Button(btn_frame, text="View Details", command=self.view_details, width=12).grid(row=0, column=1, padx=5)
+        tk.Button(btn_frame, text="Edit Entry", command=self.edit_entry_window, width=12).grid(row=0, column=2, padx=5)
+        tk.Button(btn_frame, text="Delete", command=self.delete_entry, width=12).grid(row=0, column=3, padx=5)
+
+        self.refresh_list()
+    
+    def sort_column(self, col, reverse):
+        """Sorts treeview content when a column header is clicked."""
+
+        # Reset all headers to remove existing arrows
+        for c, text in self.columns.items():
+            self.tree.heading(c, text=text)
+
+        # Add the arrow to the active column
+        arrow = " ▼" if reverse else " ▲"
+        self.tree.heading(col, text=self.columns[col] + arrow)
+
+        # Get all items in the column
+        data = [(self.tree.set(child, col), child) for child in self.tree.get_children('')]
+        
+        # Sort the data (handles numbers for ID and strings for text)
+        try:
+            # Try sorting as integers if it's the ID column
+            data.sort(key=lambda x: int(x[0]), reverse=reverse)
+        except ValueError:
+            # Sort as strings for Website and Username
+            data.sort(reverse=reverse)
+
+        # Rearrange items in sorted positions
+        for index, (val, child) in enumerate(data):
+            self.tree.move(child, '', index)
+
+        # Toggle sort order for the next click
+        self.tree.heading(col, command=lambda: self.sort_column(col, not reverse))
+    
+    def handle_click(self, event):
+        """Deselects items if the user clicks on the empty area of the treeview."""
+        if self.tree.identify_region(event.x, event.y) == "nothing":
+            self.deselect_item()
+
+    def deselect_item(self, event=None):
+        """Clears any current selection in the treeview."""
+        for item in self.tree.selection():
+            self.tree.selection_remove(item)
+
+    def add_entry_window(self):
+        add_win = tk.Toplevel(self.root)
+        add_win.title("Add New Credential")
+        add_win.geometry("400x500")
+
+        # Required Fields
+        tk.Label(add_win, text="Username (Required):", font=("Arial", 10, "bold")).pack(pady=(10,0))
+        ent_user = tk.Entry(add_win, width=40)
+        ent_user.pack(pady=5)
+
+        tk.Label(add_win, text="Password (Required):", font=("Arial", 10, "bold")).pack(pady=(10,0))
+        ent_pass = tk.Entry(add_win, width=40)
+        ent_pass.pack(pady=5)
+        
+        tk.Button(add_win, text="Generate Strong Password", command=lambda: [ent_pass.delete(0, tk.END), ent_pass.insert(0, self.generate_secure_password())], bg="#2196F3", fg="white").pack(pady=5)
+
+        # Optional Long Text Field
+        tk.Label(add_win, text="Website / Notes (Optional):").pack(pady=(10,0))
+        txt_info = tk.Text(add_win, width=40, height=8)
+        txt_info.pack(pady=5)
+
+        def save():
+            uname, pswd = ent_user.get().strip(), ent_pass.get().strip()
+            info = txt_info.get("1.0", tk.END).strip() # Get all text from multi-line box
+
+            if pswd:
+                enc_p = self.master_key.encrypt(pswd.encode()).decode()
+                self.cursor.execute("INSERT INTO credentials (username, password, info) VALUES (?, ?, ?)", (uname, enc_p, info))
+                self.conn.commit()
+                self.refresh_list()
+                add_win.destroy()
+            else:
+                messagebox.showwarning("Validation Error", "Password is required!")
+
+        tk.Button(add_win, text="Save to Vault", command=save, bg="#4CAF50", fg="white", font=("Arial", 10, "bold"), width=20).pack(pady=20)
+
+    def refresh_list(self):
+        for i in self.tree.get_children(): self.tree.delete(i)
+        self.cursor.execute("SELECT id, username, info FROM credentials")
+        for row in self.cursor.fetchall():
+            # Truncate website display in the list if it's multi-line
+            display_info = row[2].split('\n')[0][:30] + "..." if '\n' in row[2] or len(row[2]) > 30 else row[2]
+            self.tree.insert("", "end", values=(row[0], row[1], display_info))
+
+    def view_details(self, event=None):
+        # If triggered by a double-click, check if it was on a row
+        if event:
+            region = self.tree.identify_region(event.x, event.y)
+            if region != "cell":
+                return # Ignore clicks on headings or empty space
+
+        sel = self.tree.selection()
+        if not sel: return
+        item_id = self.tree.item(sel)['values'][0]
+        self.cursor.execute("SELECT username, password, info FROM credentials WHERE id=?", (item_id,))
+        user, enc_p, web = self.cursor.fetchone()
+        dec_p = self.master_key.decrypt(enc_p.encode()).decode()
+        
+        detail_win = tk.Toplevel(self.root)
+        detail_win.title("Credential Details")
+        detail_win.geometry("400x350")
+
+        tk.Label(detail_win, text=f"Username:").pack(pady=5)
+        u_ent = tk.Entry(detail_win, width=40, justify='center')
+        u_ent.insert(0, user)
+        u_ent.config(state='readonly', readonlybackground="white")
+        u_ent.pack(pady=5)
+        
+        tk.Label(detail_win, text="Password:").pack(pady=2)
+        p_ent = tk.Entry(detail_win, width=40, justify='center')
+        p_ent.insert(0, dec_p)
+        p_ent.config(state='readonly', readonlybackground="white")
+        p_ent.pack(pady=5)
+        
+        tk.Label(detail_win, text="(You can copy the username and password from above)", font=("Arial", 8, "italic")).pack()
+
+        tk.Label(detail_win, text="Website / Notes:", font=("Arial", 10, "bold")).pack(pady=5)
+        t = tk.Text(detail_win, height=5, width=40)
+        t.insert("1.0", web)
+        t.config(state="disabled")
+        t.pack(pady=5)
+
+    def edit_entry_window(self):
+        sel = self.tree.selection()
+        if not sel:
+            messagebox.showwarning("Selection Required", "Please select an entry to edit.")
+            return
+            
+        item_id = self.tree.item(sel)['values'][0]
+        
+        # Fetch current data
+        self.cursor.execute("SELECT username, password, info FROM credentials WHERE id=?", (item_id,))
+        current_user, enc_p, current_info  = self.cursor.fetchone()
+        dec_p = self.master_key.decrypt(enc_p.encode()).decode()
+
+        edit_win = tk.Toplevel(self.root)
+        edit_win.title(f"Edit Entry #{item_id}")
+        edit_win.geometry("400x500")
+
+        tk.Label(edit_win, text="Username (Required):", font=("Arial", 10, "bold")).pack(pady=(10,0))
+        ent_user = tk.Entry(edit_win, width=40)
+        ent_user.insert(0, current_user) # Pre-fill
+        ent_user.pack(pady=5)
+
+        tk.Label(edit_win, text="Password (Required):", font=("Arial", 10, "bold")).pack(pady=(10,0))
+        ent_pass = tk.Entry(edit_win, width=40)
+        ent_pass.insert(0, dec_p) # Pre-fill
+        ent_pass.pack(pady=5)
+        
+        tk.Button(edit_win, text="Generate New Password", 
+                  command=lambda: [ent_pass.delete(0, tk.END), ent_pass.insert(0, self.generate_secure_password())], 
+                  bg="#2196F3", fg="white").pack(pady=5)
+
+        tk.Label(edit_win, text="Website / Notes (Optional):").pack(pady=(10,0))
+        txt_web = tk.Text(edit_win, width=40, height=8)
+        txt_web.insert("1.0", current_info) # Pre-fill
+        txt_web.pack(pady=5)
+
+        def update_save():
+            u, p = ent_user.get().strip(), ent_pass.get().strip()
+            w = txt_web.get("1.0", tk.END).strip()
+
+            if u and p:
+                enc_p_new = self.master_key.encrypt(p.encode()).decode()
+                self.cursor.execute("""UPDATE credentials 
+                                       SET info = ?, username = ?, password = ? 
+                                       WHERE id = ?""", (w, u, enc_p_new, item_id))
+                self.conn.commit()
+                self.refresh_list()
+                edit_win.destroy()
+                messagebox.showinfo("Success", "Entry updated successfully!")
+            else:
+                messagebox.showwarning("Validation Error", "Username and Password are required!")
+
+        tk.Button(edit_win, text="Save Changes", command=update_save, 
+                  bg="#4CAF50", fg="white", font=("Arial", 10, "bold"), width=20).pack(pady=20)
+
+    def delete_entry(self):
+        sel = self.tree.selection()
+        if not sel: return
+        if messagebox.askyesno("Confirm Delete", "Are you sure you want to remove this entry?"):
+            item_id = self.tree.item(sel)['values'][0]
+            self.cursor.execute("DELETE FROM credentials WHERE id=?", (item_id,))
+            self.conn.commit()
+            self.refresh_list()
+
+    def clear_screen(self):
+        for widget in self.root.winfo_children(): widget.destroy()
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = PasswordVault(root)
+    root.mainloop()
