@@ -19,6 +19,9 @@ class PasswordVault:
         self.master_key = None
         self.login_screen()
 
+        self.timeout_duration = 300000 # 5 minutes
+        self.timeout_id = None # To track the scheduled task
+
     def db_setup(self):
         self.conn = sqlite3.connect("vault.db")
         self.cursor = self.conn.cursor()
@@ -136,6 +139,14 @@ class PasswordVault:
         tk.Button(btn_frame, text="Delete", command=self.delete_entry, width=12).grid(row=0, column=3, padx=5)
 
         self.refresh_list()
+
+        # Global bindings to detect activity anywhere in the app
+        self.root.bind_all("<Any-KeyPress>", self.reset_timeout)
+        self.root.bind_all("<Any-ButtonPress>", self.reset_timeout)
+        self.root.bind_all("<Motion>", self.reset_timeout)
+        
+        # Start the initial timer
+        self.start_timeout()
     
     def sort_column(self, col, reverse):
         """Sorts treeview content when a column header is clicked."""
@@ -323,7 +334,20 @@ class PasswordVault:
                 messagebox.showinfo("Success", "Entry updated successfully!")
             else:
                 messagebox.showwarning("Validation Error", "Password is required!")
+        
+        def copy_to_clipboard():
+            uname, pswd = ent_user.get().strip(), ent_pass.get().strip()
+            info = txt_info.get("1.0", tk.END).strip()
 
+            # Format: Username \n Password \n Website/Notes
+            formatted_data = f"{uname}\n{pswd}\n{info}"
+            self.root.clipboard_clear()
+            self.root.clipboard_append(formatted_data)
+            # messagebox.showinfo("Clipboard", "Credentials copied to clipboard!")
+
+        tk.Button(edit_win, text="Copy All", command=copy_to_clipboard, 
+                  bg="#2196F3", fg="white", font=("Arial", 10)).pack(pady=10)
+        
         tk.Button(edit_win, text="Save Changes", command=update_save, 
                   bg="#4CAF50", fg="white", font=("Arial", 10, "bold"), width=20).pack(pady=20)
 
@@ -338,6 +362,30 @@ class PasswordVault:
 
     def clear_screen(self):
         for widget in self.root.winfo_children(): widget.destroy()
+
+    def start_timeout(self):
+        """Starts the 15-minute countdown."""
+        if self.timeout_id:
+            self.root.after_cancel(self.timeout_id)
+        self.timeout_id = self.root.after(self.timeout_duration, self.lock_vault)
+
+    def reset_timeout(self, event=None):
+        """Resets the timer whenever user activity is detected."""
+        if self.master_key: # Only track activity if the vault is unlocked
+            self.start_timeout()
+
+    def lock_vault(self):
+        """Wipes the session key and returns to the login screen."""
+        self.master_key = None
+        if self.timeout_id:
+            self.root.after_cancel(self.timeout_id)
+            self.timeout_id = None
+        # Unbind activity tracking to save resources while locked
+        self.root.unbind_all("<Any-KeyPress>")
+        self.root.unbind_all("<Any-ButtonPress>")
+        self.root.unbind_all("<Motion>")
+        self.login_screen()
+        messagebox.showinfo("Session Timeout", "The vault was locked due to inactivity.")
 
 if __name__ == "__main__":
     root = tk.Tk()
