@@ -13,7 +13,6 @@ class PasswordVault:
     def __init__(self, root):
         self.root = root
         self.root.title("SecurePass Vault")
-        self.root.geometry("700x550")
         
         self.db_setup()
         self.master_key = None
@@ -43,6 +42,7 @@ class PasswordVault:
 
     # --- Login Screen with Toggle ---
     def login_screen(self):
+        self.root.geometry("400x200")
         self.clear_screen()
         self.cursor.execute("SELECT * FROM master")
         existing_user = self.cursor.fetchone()
@@ -95,6 +95,7 @@ class PasswordVault:
     # --- Main Vault View ---
     def main_vault_screen(self):
         self.clear_screen()
+        self.root.geometry("700x550")
         tk.Label(self.root, text="Saved Credentials", font=("Arial", 14, "bold")).pack(pady=10)
 
         # Search Frame
@@ -112,8 +113,21 @@ class PasswordVault:
         # Add a clear button for convenience
         tk.Button(search_frame, text="Clear", command=lambda: self.search_var.set(""), width=6).pack(side="left")
 
+        # Create a container frame for the table and scrollbar
+        table_frame = tk.Frame(self.root)
+        table_frame.pack(fill="both", expand=True, padx=20)
+
+        # Create the Scrollbar
+        scrollbar = ttk.Scrollbar(table_frame, orient="vertical")
+        scrollbar.pack(side="right", fill="y")
+
         # Treeview setup
-        self.tree = ttk.Treeview(self.root, columns=("ID", "Username", "Website/Notes"), show='headings')
+        self.tree = ttk.Treeview(table_frame, columns=("ID", "Username", "Website/Notes"), 
+                                 show='headings', yscrollcommand=scrollbar.set)
+        
+        # Finalize the Scrollbar link
+        scrollbar.config(command=self.tree.yview)
+        self.tree.pack(side="left", fill="both", expand=True)
 
         # Store the base names in a dictionary for easy resetting
         self.columns = {"ID": "ID", "Username": "Username", "Website/Notes": "Website / Notes"}
@@ -125,7 +139,7 @@ class PasswordVault:
         self.tree.heading("Website/Notes", text="Website / Notes", command=lambda: self.sort_column("Website/Notes", False))
         self.tree.column("ID", width=40, anchor="center")
         self.tree.column("Website/Notes", width=300)
-        self.tree.pack(fill="both", expand=True, padx=20)
+        # self.tree.pack(fill="both", expand=True, padx=20)
         self.tree.bind("<Double-1>", self.edit_entry_window)
         self.tree.bind("<Button-1>", self.handle_click) # Deselect when clicking empty space
         self.root.bind("<Escape>", self.deselect_item)  # Deselect when pressing Escape
@@ -136,7 +150,9 @@ class PasswordVault:
         tk.Button(btn_frame, text="Add New", command=self.add_entry_window, width=12).grid(row=0, column=0, padx=5)
         # tk.Button(btn_frame, text="View Details", command=self.view_details, width=12).grid(row=0, column=1, padx=5)
         tk.Button(btn_frame, text="Edit Entry", command=self.edit_entry_window, width=12).grid(row=0, column=1, padx=5)
-        tk.Button(btn_frame, text="Delete", command=self.delete_entry, width=12).grid(row=0, column=3, padx=5)
+        tk.Button(btn_frame, text="Delete", command=self.delete_entry, width=12).grid(row=0, column=2, padx=5)
+        tk.Button(btn_frame, text="Cleanup IDs", command=self.reindex_ids, width=12).grid(row=0, column=3, padx=5)
+        tk.Button(btn_frame, text="Lock", command=self.lock_vault, width=12).grid(row=0, column=4, padx=5)
 
         self.refresh_list()
 
@@ -364,17 +380,17 @@ class PasswordVault:
         for widget in self.root.winfo_children(): widget.destroy()
 
     def start_timeout(self):
-        """Starts the 15-minute countdown."""
+        """Starts the 5-minute countdown."""
         if self.timeout_id:
             self.root.after_cancel(self.timeout_id)
-        self.timeout_id = self.root.after(self.timeout_duration, self.lock_vault)
+        self.timeout_id = self.root.after(self.timeout_duration, self.lock_vault, True)
 
     def reset_timeout(self, event=None):
         """Resets the timer whenever user activity is detected."""
         if self.master_key: # Only track activity if the vault is unlocked
             self.start_timeout()
 
-    def lock_vault(self):
+    def lock_vault(self, timeout=False):
         """Wipes the session key and returns to the login screen."""
         self.master_key = None
         if self.timeout_id:
@@ -385,7 +401,38 @@ class PasswordVault:
         self.root.unbind_all("<Any-ButtonPress>")
         self.root.unbind_all("<Motion>")
         self.login_screen()
-        messagebox.showinfo("Session Timeout", "The vault was locked due to inactivity.")
+        if timeout:
+            messagebox.showinfo("Session Timeout", "The vault was locked due to inactivity.")
+    
+    def reindex_ids(self):
+        """Standardizes IDs to be sequential (1, 2, 3...) after deletions."""
+        if not messagebox.askyesno("Confirm Cleanup", "This will re-number all IDs sequentially. Proceed?"):
+            return
+
+        try:
+            # Get all current data
+            self.cursor.execute("SELECT username, password, info FROM credentials")
+            all_data = self.cursor.fetchall()
+
+            # Clear the table
+            self.cursor.execute("DELETE FROM credentials")
+            
+            # Attempt to reset the SQLite internal counter
+            try:
+                self.cursor.execute("DELETE FROM sqlite_sequence WHERE name='credentials'")
+            except sqlite3.OperationalError:
+                # This table doesn't exist yet; it's safe to skip
+                pass
+
+            # Re-insert everything
+            self.cursor.executemany("INSERT INTO credentials (username, password, info) VALUES (?, ?, ?)", all_data)
+            
+            self.conn.commit()
+            self.refresh_list(self.search_var.get())
+            messagebox.showinfo("Success", "IDs have been re-indexed successfully.")
+            
+        except Exception as e:
+            messagebox.showerror("Error", f"Failed to re-index: {str(e)}")
 
 if __name__ == "__main__":
     root = tk.Tk()
