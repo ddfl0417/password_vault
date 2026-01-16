@@ -1,1 +1,4 @@
 vault.db
+build/
+dist/
+*.spec
