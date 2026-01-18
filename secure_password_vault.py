@@ -86,6 +86,7 @@ class PasswordVault:
         elif row[0] == hashed_pass:
             self.auth_success(entered_pass)
         else:
+            self.master_entry.delete(0, tk.END)
             messagebox.showerror("Error", "Incorrect master password!")
 
     def auth_success(self, password):
@@ -230,7 +231,8 @@ class PasswordVault:
 
             if pswd:
                 enc_p = self.master_key.encrypt(pswd.encode()).decode()
-                self.cursor.execute("INSERT INTO credentials (username, password, info) VALUES (?, ?, ?)", (uname, enc_p, info))
+                enc_u = self.master_key.encrypt(uname.encode()).decode()
+                self.cursor.execute("INSERT INTO credentials (username, password, info) VALUES (?, ?, ?)", (enc_u, enc_p, info))
                 self.conn.commit()
                 self.refresh_list()
                 add_win.destroy()
@@ -253,7 +255,8 @@ class PasswordVault:
         for row in self.cursor.fetchall():
             # Truncate website display in the list if it's multi-line
             display_info = row[2].split('\n')[0][:50] + "..." if '\n' in row[2] or len(row[2]) > 50 else row[2]
-            self.tree.insert("", "end", values=(row[0], row[1], display_info))
+            dec_uname = self.master_key.decrypt(row[1].encode()).decode()
+            self.tree.insert("", "end", values=(row[0], dec_uname, display_info))
 
     # def view_details(self, event=None):
     #     # If triggered by a double-click, check if it was on a row
@@ -309,8 +312,9 @@ class PasswordVault:
         
         # Fetch current data
         self.cursor.execute("SELECT username, password, info FROM credentials WHERE id=?", (item_id,))
-        current_user, enc_p, current_info  = self.cursor.fetchone()
+        enc_user, enc_p, current_info  = self.cursor.fetchone()
         dec_p = self.master_key.decrypt(enc_p.encode()).decode()
+        dec_u = self.master_key.decrypt(enc_user.encode()).decode()
 
         edit_win = tk.Toplevel(self.root)
         edit_win.title(f"Edit Entry #{item_id}")
@@ -318,7 +322,7 @@ class PasswordVault:
 
         tk.Label(edit_win, text="Username:", font=("Arial", 10, "bold")).pack(pady=(10,0))
         ent_user = tk.Entry(edit_win, width=40)
-        ent_user.insert(0, current_user) # Pre-fill
+        ent_user.insert(0, dec_u) # Pre-fill
         ent_user.pack(pady=5)
 
         tk.Label(edit_win, text="Password (Required):", font=("Arial", 10, "bold")).pack(pady=(10,0))
@@ -341,13 +345,14 @@ class PasswordVault:
 
             if pswd:
                 enc_p_new = self.master_key.encrypt(pswd.encode()).decode()
+                enc_u_new = self.master_key.encrypt(uname.encode()).decode()
                 self.cursor.execute("""UPDATE credentials 
                                        SET username = ?, password = ?, info = ? 
-                                       WHERE id = ?""", (uname, enc_p_new, info, item_id))
+                                       WHERE id = ?""", (enc_u_new, enc_p_new, info, item_id))
                 self.conn.commit()
                 self.refresh_list()
                 edit_win.destroy()
-                messagebox.showinfo("Success", "Entry updated successfully!")
+                # messagebox.showinfo("Success", "Entry updated successfully!")
             else:
                 messagebox.showwarning("Validation Error", "Password is required!")
         

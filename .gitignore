@@ -1,4 +1,4 @@
 vault.db
-build/
-dist/
+/build/
+/dist/
 *.spec
